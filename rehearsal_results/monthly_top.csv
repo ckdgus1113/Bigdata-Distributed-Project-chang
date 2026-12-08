@@ -1,0 +1,21 @@
+month,rank,repo_name,stars,watch_events,forks,share_pct,prev_rank,rank_change,status,repo_id
+2026-01,1,openclaw/openclaw,1634,1641,261,1.5949,,,FIRST,1103012935
+2026-01,2,anomalyco/opencode,652,654,61,0.6364,,,FIRST,975734319
+2026-01,3,affaan-m/everything-claude-code,526,527,67,0.5134,,,FIRST,1136590548
+2026-01,4,obra/superpowers,394,396,39,0.3846,,,FIRST,1073224795
+2026-01,5,anthropics/skills,364,366,34,0.3553,,,FIRST,1061953414
+2026-01,6,code-yeongyu/oh-my-opencode,339,339,23,0.3309,,,FIRST,1108837393
+2026-01,7,nextlevelbuilder/ui-ux-pro-max-skill,304,305,31,0.2967,,,FIRST,1106996539
+2026-01,8,vercel-labs/agent-skills,282,283,23,0.2753,,,FIRST,1112540808
+2026-01,9,github/copilot-sdk,192,192,24,0.1874,,,FIRST,1133883850
+2026-01,10,OthmanAdi/planning-with-files,183,183,14,0.1786,,,FIRST,1127110039
+2026-02,1,openclaw/openclaw,1377,1384,405,1.5314,1,0,STAY,1103012935
+2026-02,2,HKUDS/nanobot,353,356,69,0.3926,,,NEW(전월 스타 없음),1147094660
+2026-02,3,obra/superpowers,301,301,29,0.3347,4,1,STAY,1073224795
+2026-02,4,sipeed/picoclaw,299,300,42,0.3325,,,NEW(전월 스타 없음),1149707767
+2026-02,5,KeygraphHQ/shannon,293,293,18,0.3259,508,503,NEW,1065059442
+2026-02,6,VoltAgent/awesome-openclaw-skills,259,260,19,0.288,60,54,NEW,1141704318
+2026-02,7,zeroclaw-labs/zeroclaw,253,253,26,0.2814,,,NEW(전월 스타 없음),1156956890
+2026-02,8,koala73/worldmonitor,247,248,47,0.2747,,,NEW(전월 스타 없음),1130564872
+2026-02,9,qwibitai/nanoclaw,239,239,37,0.2658,,,NEW(전월 스타 없음),1146738089
+2026-02,10,thedotmack/claude-mem,234,235,8,0.2602,33,23,NEW,1048065319
