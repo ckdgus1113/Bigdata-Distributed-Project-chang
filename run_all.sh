@@ -12,6 +12,8 @@ BENCH_MONTH="${BENCH_MONTH:-2026-01}"   # JSON 원본이 필요한 성능 비교
 REPEAT="${REPEAT:-3}"
 HOURS="${HOURS:-0-23}"                 # 하루 중 받을 시간 범위
 KEEP_RAW="${KEEP_RAW:-0}"               # 1이면 원본을 지우지 않음
+METRIC="${METRIC:-events}"              # 성능 비교 Top 10 기준: events(WatchEvent 건수) 또는 stars(analyze.py와 같은 기준)
+MAX_CORES="${MAX_CORES:-}"              # 예: 4 → 1·2·4코어만 그린 그래프(results/figures_4core/)도 만듦
 PY="${PY:-python}"
 mkdir -p logs results
 
@@ -22,7 +24,7 @@ for m in $MONTHS; do
   $PY src/convert.py --month "$m" 2>&1 | grep --line-buffered -v "JAVA_TOOL_OPTIONS" | tee -a "logs/convert_$m.log"
   if [ "$m" = "$BENCH_MONTH" ]; then
     echo "===== $m: 성능 비교 ($(date '+%F %T')) ====="
-    $PY src/benchmark.py --month "$m" --repeat "$REPEAT" 2>&1 | grep --line-buffered -v "JAVA_TOOL_OPTIONS" | tee -a logs/benchmark.log
+    $PY src/benchmark.py --month "$m" --repeat "$REPEAT" --metric "$METRIC" 2>&1 | grep --line-buffered -v "JAVA_TOOL_OPTIONS" | tee -a logs/benchmark.log
   fi
   if [ "$KEEP_RAW" != "1" ]; then
     echo "===== $m: 원본 삭제 (디스크 사용량을 한 달 분량으로 제한) ====="
@@ -32,5 +34,5 @@ done
 
 echo "===== 분석 ($(date '+%F %T')) ====="
 $PY src/analyze.py --compare-methods 2>&1 | grep --line-buffered -v "JAVA_TOOL_OPTIONS" | tee logs/analyze.log
-$PY src/plots.py
+$PY src/plots.py ${MAX_CORES:+--max-cores "$MAX_CORES"}
 echo "===== 끝 ($(date '+%F %T')): results/summary.md, results/figures/ 확인 ====="

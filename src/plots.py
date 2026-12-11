@@ -1,12 +1,14 @@
 """결과 CSV → 발표·보고서용 그래프(PNG)와 요약표(Markdown).
 
-  python src/plots.py            # results/*.csv 를 읽어 results/figures/ 에 저장
+  python src/plots.py                 # results/*.csv 를 읽어 results/figures/ 에 저장
+  python src/plots.py --max-cores 4   # 코어 수 실험을 1·2·4코어만 따로 그리고, summary.md 표도 4코어까지만
 
 그래프 글자는 영어로 둔다(우분투 기본 글꼴에 한글이 없어 깨지는 것을 피하기 위함).
 만들어지는 파일 (해당 CSV가 있을 때만):
   fig1_rank_changes.png     월별 Top 10 순위 변동 (2개월 이상일 때)
   fig2_size_scaling.png     데이터 크기별 처리 시간: pandas/Spark × JSON/Parquet
   fig3_speedup.png          코어 수에 따른 속도 향상과 효율 (이상적 선형 비교)
+  figures_{N}core/fig3_speedup_1-{N}cores.png  (--max-cores N) N코어 이하만 그린 같은 그래프
   fig4_shuffle_partitions.png  셔플 파티션 수에 따른 처리 시간
   fig5_daily_stars.png      일별 전체 스타 수 (수집량 진단)
   fig6_star_fork.png        월별 상위 100개 저장소의 스타 대 포크 (로그-로그)
@@ -93,8 +95,10 @@ def fig_size(b: pd.DataFrame, out: str):
     return "fig2_size_scaling.png", table
 
 
-def fig_speedup(b: pd.DataFrame, out: str):
+def fig_speedup(b: pd.DataFrame, out: str, max_cores: int | None = None, name: str = "fig3_speedup.png"):
     c = median_runs(b[b["exp"] == "cores"], ["format", "cores"])
+    if max_cores:
+        c = c[c["cores"] <= max_cores]
     if c.empty:
         return None, None
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 4.2))
@@ -106,6 +110,11 @@ def fig_speedup(b: pd.DataFrame, out: str):
         g["efficiency"] = g["speedup"] / (g["cores"] / g["cores"].min())
         a1.plot(g["cores"], g["speedup"], "-o", lw=2, color=COLORS[f"spark-{fmt}"], label=f"spark-{fmt}")
         a2.plot(g["cores"], g["efficiency"], "-o", lw=2, color=COLORS[f"spark-{fmt}"], label=f"spark-{fmt}")
+        if max_cores:  # 점이 적을 때는 값도 함께 표시
+            for ax, col in ((a1, "speedup"), (a2, "efficiency")):
+                for x, y in zip(g["cores"], g[col]):
+                    ax.annotate(f"{y:.2f}", (x, y), textcoords="offset points", xytext=(8, -4 if fmt == "parquet" else 6),
+                                fontsize=8, color=COLORS[f"spark-{fmt}"])
         rows.append(g.assign(format=fmt)[["format", "cores", "seconds", "speedup", "efficiency"]])
     mx = c["cores"].max()
     a1.plot([1, mx], [1, mx], "--", color="#888", label="ideal (linear)")
@@ -117,9 +126,9 @@ def fig_speedup(b: pd.DataFrame, out: str):
         a.grid(alpha=.3)
         a.legend()
     fig.tight_layout()
-    fig.savefig(os.path.join(out, "fig3_speedup.png"), dpi=150)
+    fig.savefig(os.path.join(out, name), dpi=150)
     plt.close(fig)
-    return "fig3_speedup.png", pd.concat(rows)
+    return name, pd.concat(rows)
 
 
 def fig_partitions(b: pd.DataFrame, out: str):
@@ -220,6 +229,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--results", default="results")
     ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--max-cores", type=int, default=None,
+                    help="코어 수 실험을 이 코어 수 이하만 따로 그림(results/figures_{N}core/), summary.md 표도 이 범위만")
     args = ap.parse_args()
     R = args.results
     out = os.path.join(R, "figures")
@@ -291,10 +302,17 @@ def main():
         f3, t3 = fig_speedup(b, out)
         f4, t4 = fig_partitions(b, out)
         made += [f2, f3, f4]
+        if args.max_cores:
+            out_n = os.path.join(R, f"figures_{args.max_cores}core")
+            os.makedirs(out_n, exist_ok=True)
+            f3n, t3 = fig_speedup(b, out_n, args.max_cores, f"fig3_speedup_1-{args.max_cores}cores.png")
+            if f3n:
+                made.append(os.path.join(os.path.basename(out_n), f3n))
         if t2 is not None:
             md += ["## pandas 대 Spark (중앙값, 초)", "", t2.round(2).to_markdown(), ""]
         if t3 is not None:
-            md += ["## 코어 수별 속도 향상", "", t3.round(3).to_markdown(index=False), ""]
+            title = "## 코어 수별 속도 향상" + (f" ({args.max_cores}코어까지)" if args.max_cores else "")
+            md += [title, "", t3.round(3).to_markdown(index=False), ""]
         if t4 is not None:
             md += ["## 셔플 파티션 수별 시간 (초)", "", t4.round(2).to_markdown(), ""]
         bad = b[b["top10_match"].astype(str) == "False"]
