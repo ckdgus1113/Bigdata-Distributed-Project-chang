@@ -1,7 +1,11 @@
 """pandas 대 Spark 성능 비교, 코어 수·셔플 파티션 수에 따른 속도 향상 측정.
 
-모든 실험은 같은 집계를 한다: "WatchEvent 수 기준 Top 10 저장소" (동점은 이름순).
-엔진마다 결과 Top 10이 같은지도 확인한다.
+모든 실험은 같은 집계를 한다: 저장소 이름별로 세어 Top 10 (동점은 이름순).
+엔진마다 결과 Top 10이 같은지도 확인한다. 세는 기준은 --metric 으로 고른다.
+  events (기본)  WatchEvent 건수, 봇 포함. results/benchmark.csv의 본 실행 수치는 이 기준으로 쟀다.
+  stars          analyze.py와 같은 기준: 로그인이 [bot]으로 끝나는 계정 제외, 고유 사용자 수(중복 스타 1회).
+                 1개월 Top 10이 results/monthly_top.csv의 그 달 Top 10과 같아진다
+                 (analyze.py는 repo_id로 묶으므로 이름이 바뀐 저장소가 있으면 드물게 다를 수 있음).
 
 실험 종류 (--exp, 여러 개 가능)
   size        pandas/Spark × JSON/Parquet × 1일/1주/1개월, 코어 전부 사용
@@ -16,7 +20,7 @@
   벤치마크가 끝난 뒤에 지운다.
 - 각 측정은 별도 프로세스(새 JVM)에서 실행한다. local[N]은 실행 중에 바꿀 수 없기 때문이다.
 - 시간은 세션 시작(JVM 기동)을 뺀 집계 자체의 시간이고, startup_s 열에 기동 시간을 따로 남긴다.
-- 결과: results/benchmark.csv (실행마다 한 줄, 같은 조건은 --repeat 번 반복)
+- 결과: results/benchmark.csv (실행마다 한 줄, 같은 조건은 --repeat 번 반복), --metric stars면 benchmark_stars.csv
 """
 from __future__ import annotations
 
@@ -37,6 +41,14 @@ TOPK = 10
 
 
 # --------------------------------------------------------------------------- 집계 구현
+METRIC = "events"  # worker()가 --metric 값으로 바꾼다
+
+
+def _not_bot_pd(login):
+    """analyze.py와 같게: 로그인이 [bot]으로 끝나면 제외, 로그인이 비어 있는 줄도 제외(Spark 필터와 동일)."""
+    return login.str.endswith("[bot]").eq(False)
+
+
 def pandas_json(files, start, end, parquet):
     """pandas 단일 프로세스: gzip JSON을 10만 줄씩 읽어 WatchEvent를 저장소별로 센다.
     (한 번에 다 읽으면 1개월 분량은 메모리가 부족하므로 청크 단위로 처리)"""
@@ -44,19 +56,35 @@ def pandas_json(files, start, end, parquet):
     parts, rows = [], 0
     for f in files:
         for chunk in pd.read_json(f, lines=True, compression="gzip", chunksize=100_000, dtype=False):
-            w = chunk.loc[chunk["type"] == "WatchEvent", "repo"].str.get("name")
-            rows += len(w)
-            parts.append(w.value_counts())
-    counts = pd.concat(parts).groupby(level=0).sum()
+            w = chunk.loc[chunk["type"] == "WatchEvent"]
+            repo = w["repo"].str.get("name")
+            if METRIC == "events":
+                rows += len(repo)
+                parts.append(repo.value_counts())
+            else:
+                login = w["actor"].str.get("login")
+                keep = _not_bot_pd(login)
+                pairs = pd.DataFrame({"repo": repo[keep], "actor_id": w.loc[keep, "actor"].str.get("id")})
+                rows += len(pairs)
+                parts.append(pairs.drop_duplicates())  # 청크마다 줄여 두고 마지막에 한 번 더 중복 제거
+    if METRIC == "events":
+        counts = pd.concat(parts).groupby(level=0).sum()
+    else:
+        counts = pd.concat(parts).drop_duplicates()["repo"].value_counts()
     return _pandas_top(counts), rows, None
 
 
 def pandas_parquet(files, start, end, parquet):
     import pandas as pd
-    df = pd.read_parquet(parquet, columns=["repo_name"],
+    cols = ["repo_name"] if METRIC == "events" else ["repo_name", "actor_id", "actor_login"]
+    df = pd.read_parquet(parquet, columns=cols,
                          filters=[("type", "==", "WatchEvent"),
                                   ("date", ">=", start.isoformat()), ("date", "<=", end.isoformat())])
-    return _pandas_top(df["repo_name"].value_counts()), len(df), None
+    if METRIC == "events":
+        return _pandas_top(df["repo_name"].value_counts()), len(df), None
+    df = df[_not_bot_pd(df["actor_login"])]
+    counts = df[["repo_name", "actor_id"]].drop_duplicates()["repo_name"].value_counts()
+    return _pandas_top(counts), len(df), None
 
 
 def _pandas_top(counts):
@@ -67,11 +95,17 @@ def _pandas_top(counts):
 
 def spark_json(spark, files, start, end, parquet):
     from pyspark.sql import functions as F
-    from pyspark.sql.types import StringType, StructField, StructType
-    schema = StructType([StructField("type", StringType()),
-                         StructField("repo", StructType([StructField("name", StringType())]))])
-    df = spark.read.schema(schema).json(files).where(F.col("type") == "WatchEvent")
-    return _spark_top(df.select(F.col("repo.name").alias("repo")))
+    from pyspark.sql.types import LongType, StringType, StructField, StructType
+    fields = [StructField("type", StringType()),
+              StructField("repo", StructType([StructField("name", StringType())]))]
+    if METRIC == "stars":
+        fields.append(StructField("actor", StructType([StructField("id", LongType()),
+                                                       StructField("login", StringType())])))
+    df = spark.read.schema(StructType(fields)).json(files).where(F.col("type") == "WatchEvent")
+    cols = [F.col("repo.name").alias("repo")]
+    if METRIC == "stars":
+        cols += [F.col("actor.id").alias("actor_id"), F.col("actor.login").alias("actor_login")]
+    return _spark_top(df.select(*cols))
 
 
 def spark_parquet(spark, files, start, end, parquet):
@@ -79,20 +113,31 @@ def spark_parquet(spark, files, start, end, parquet):
     df = (spark.read.parquet(parquet)
           .where((F.col("type") == "WatchEvent")
                  & (F.col("date") >= start.isoformat()) & (F.col("date") <= end.isoformat())))
-    return _spark_top(df.select(F.col("repo_name").alias("repo")))
+    cols = [F.col("repo_name").alias("repo")]
+    if METRIC == "stars":
+        cols += ["actor_id", "actor_login"]
+    return _spark_top(df.select(*cols))
 
 
 def _spark_top(df):
     from pyspark.sql import functions as F
-    counts = df.groupBy("repo").agg(F.count("*").alias("n")).cache()
+    if METRIC == "events":
+        counts = df.groupBy("repo").agg(F.count("*").alias("n")).cache()
+        rows = counts.agg(F.sum("n")).first()[0] or 0
+    else:  # analyze.py와 같은 기준: 봇 제외, 고유 사용자 수
+        df = df.where(~F.col("actor_login").endswith("[bot]"))
+        counts = df.groupBy("repo").agg(F.countDistinct("actor_id").alias("n"),
+                                        F.count("*").alias("events")).cache()
+        rows = counts.agg(F.sum("events")).first()[0] or 0
     top = counts.orderBy(F.desc("n"), F.asc("repo")).limit(TOPK).collect()
-    rows = counts.agg(F.sum("n")).first()[0] or 0
     counts.unpersist()
     return [(r["repo"], int(r["n"])) for r in top], int(rows), df.rdd.getNumPartitions()
 
 
 # --------------------------------------------------------------------------- 한 번 측정 (자식 프로세스)
 def worker(cfg: dict):
+    global METRIC
+    METRIC = cfg.get("metric", "events")
     start, end = parse_day(cfg["start"]), parse_day(cfg["end"])
     files = raw_files(cfg["raw"], start, end) if cfg["fmt"] == "json" else []
     out = []
@@ -181,6 +226,8 @@ def main():
     ap.add_argument("--partitions", nargs="+", type=int, default=[1, 4, 16, 64, 200])
     ap.add_argument("--base-partitions", type=int, default=None,
                     help="size/cores 실험의 spark.sql.shuffle.partitions (기본: Spark 기본값 200)")
+    ap.add_argument("--metric", default="events", choices=["events", "stars"],
+                    help="Top 10 기준: events=WatchEvent 건수(봇 포함, 본 실행 수치), stars=analyze.py와 같은 기준")
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--heavy-repeat", type=int, default=1, help="JSON 1주·1개월 측정의 반복 횟수")
     ap.add_argument("--skip", nargs="*", help="건너뛸 조합, 예: pandas-json-month")
@@ -188,7 +235,8 @@ def main():
     ap.add_argument("--raw", default="data/raw")
     ap.add_argument("--parquet", default="data/parquet/events")
     ap.add_argument("--driver-memory", default="6g")
-    ap.add_argument("--out", default="results/benchmark.csv")
+    ap.add_argument("--out", default=None,
+                    help="기본: results/benchmark.csv (events), results/benchmark_stars.csv (stars) — 기준이 섞이지 않게 파일을 나눔")
     ap.add_argument("--dry-run", action="store_true", help="실행할 측정 목록만 출력")
     ap.add_argument("--worker", help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -199,8 +247,10 @@ def main():
     if not args.month:
         ap.error("--month 를 지정하세요")
 
+    if args.out is None:
+        args.out = "results/benchmark.csv" if args.metric == "events" else f"results/benchmark_{args.metric}.csv"
     jobs = plan(args)
-    print(f"[bench] 측정 {len(jobs)}개 × 반복 {args.repeat}회")
+    print(f"[bench] 측정 {len(jobs)}개 × 반복 {args.repeat}회, Top 10 기준: {args.metric}")
     if args.dry_run:
         for j in jobs:
             print("  ", j)
@@ -226,7 +276,8 @@ def main():
             # JSON 1주·1개월은 한 번에 수십 분~1시간이 걸리므로 반복 횟수를 따로 둔다
             heavy = j["fmt"] == "json" and j["size"] != "day"
             repeat = args.heavy_repeat if heavy else args.repeat
-            cfg = dict(j, raw=args.raw, parquet=args.parquet, repeat=repeat, driver_memory=args.driver_memory)
+            cfg = dict(j, raw=args.raw, parquet=args.parquet, repeat=repeat, driver_memory=args.driver_memory,
+                       metric=args.metric)
             env = dict(os.environ, PYSPARK_PYTHON=sys.executable)
             t0 = time.time()
             try:

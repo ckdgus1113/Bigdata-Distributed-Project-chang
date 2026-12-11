@@ -21,7 +21,7 @@ src/
   convert.py          gzip JSON → Parquet (WatchEvent·ForkEvent, 9개 컬럼, month/date 파티션)
   analyze.py          월별 Top N, 전월 대비 순위 변동, 이탈 목록, 일별 수집량 진단, 보정 방식 비교
   benchmark.py        pandas/Spark × JSON/Parquet × 1일/1주/1개월, 코어 수, 셔플 파티션 수
-  plots.py            그래프 7종과 summary.md 생성
+  plots.py            그래프 7종과 summary.md 생성 (--max-cores 4: 1·2·4코어 그래프 따로)
 data/                 (git 제외) raw/ 원본, parquet/events/ 변환 결과
 results/              본 실행(2026년 1~3월) 결과: CSV, figures/ 그래프 7종, figures_4core/ 1·2·4코어 그래프, summary.md
 rehearsal_results/    리허설(날마다 0시 파일 1개) 결과 예시
@@ -85,7 +85,11 @@ python src/benchmark.py --month 2026-01 --exp size                 # pandas 대 
 python src/benchmark.py --month 2026-01 --exp cores partitions --formats parquet
 python src/analyze.py --compare-methods
 python src/plots.py
+python src/plots.py --max-cores 4                                  # 1·2·4코어 그래프(results/figures_4core/)와 4코어까지의 요약표
+python src/benchmark.py --month 2026-01 --exp size --metric stars  # Top 10 기준을 analyze.py와 같게(봇 제외, 고유 사용자 수)
 ```
+
+`results/`에 있는 그래프와 `summary.md`는 `python src/plots.py --max-cores 4`로 만든 것입니다(1·2·4코어 그래프는 `results/figures_4core/`, 8·12코어 측정값은 `benchmark.csv`와 `figures/fig3_speedup.png`에만 있음). `run_all.sh`에서는 `MAX_CORES=4`, `METRIC=stars`처럼 환경 변수로 줄 수 있습니다.
 
 중간에 끊겨도 `download.py`는 이미 받은 파일을 건너뛰고 끊긴 파일은 이어 받으므로 같은 명령을 다시 실행하면 됩니다.
 
@@ -102,7 +106,7 @@ python src/plots.py
 | `results/repo_profile.csv`, `group_summary.csv` | 월별 상위 100개 저장소의 스타·포크 비율·집중도와 신규 급상승/순위 상승/기존 강자 그룹 요약 |
 | `results/convert_log.csv` | 월별 변환 파일 수, 입력·출력 용량, 행 수, 시간 |
 | `results/figures/fig1~7*.png` | 순위 변동, 크기별 시간, 속도 향상·효율, 셔플 파티션, 일별 스타, 스타 대 포크, 급상승 대 기존 강자 |
-| `results/figures_4core/fig3_speedup_1-4cores.png` | 보고서·발표에 쓴 1·2·4코어 속도 향상 그래프 |
+| `results/figures_4core/fig3_speedup_1-4cores.png` | 1·2·4코어 속도 향상 그래프 (`plots.py --max-cores 4`) |
 | `results/summary.md` | 위 숫자를 표로 정리 (보고서·발표에 그대로 옮겨 쓰기) |
 
 ## 구현 포인트 (발표·보고서용)
@@ -114,6 +118,7 @@ python src/plots.py
 - **스타 집계**: 저장소 키는 `repo_id`(이름이 바뀐 저장소도 하나로), 한 사람이 한 달에 여러 번 스타를 눌러도 1로 셉니다(`countDistinct(actor_id)`). 로그인이 `[bot]`으로 끝나는 계정은 제외합니다(`--keep-bots`로 포함 가능).
 - **윈도우 함수**: `row_number()`로 월별 순위, `lag()/lead()`로 전월·다음 달 순위를 붙입니다. `lag`는 "그 저장소가 등장한 직전 달"을 주기 때문에 바로 전달인지 확인한 뒤에만 순위 변동으로 인정합니다.
 - **같은 답 확인**: 성능 비교에서 엔진·형식이 달라도 Top 10이 같은지 `top10_match` 열로 검증합니다.
+- **성능 비교의 Top 10 기준**: 기본값(`--metric events`)은 WatchEvent 건수(봇 포함)로 세는 단순 집계이고, `results/benchmark.csv`의 수치가 이 기준입니다. `--metric stars`는 `analyze.py`와 같은 기준(로그인이 `[bot]`으로 끝나는 계정 제외, 한 사람은 한 번만)으로 세며, 결과는 `results/benchmark_stars.csv`에 따로 저장됩니다. 이 기준의 1개월 Top 10 스타 수는 `monthly_top.csv`와 같습니다(동점일 때 순서만 다를 수 있음: 분석은 포크 수, 성능 비교는 이름순).
 - **수집량 편차(선택 과제)**: 일별 전체 스타 수의 중앙값 ± 3×MAD를 벗어나는 날을 이상 날짜로 표시하고, 원본 건수·일별 비중 정규화·이상 날짜 제외 세 방식의 Top 10 겹침으로 순위가 편차에 얼마나 민감한지 봅니다.
 
 ## 본 실행 결과 (2026년 1~3월)
@@ -123,7 +128,7 @@ python src/plots.py
 - 수집·변환: 2,160개 파일 82.5GB(gzip) → Parquet 0.43GB(원본 대비 0.5%), WatchEvent 7,207,706건·ForkEvent 1,525,308건, 변환 시간 합계 2.3분
 - 월별 1위: 1~3월 모두 `openclaw/openclaw`. 3개월 연속 Top 10은 3개, 신규 진입은 2월 5개·3월 7개
 - pandas 대 Spark (1개월 JSON 744개 파일, 중앙값): pandas 3,015.9초, Spark 41.2초. Parquet로는 pandas 1.77초, Spark 1.07초
-- 코어 수 (1개월 JSON): 1코어 282.9초 → 2코어 150.9초 → 4코어 83.7초 (속도 향상 3.38배, 효율 0.85)
+- 코어 수 (1개월 JSON): 1코어 282.9초 → 2코어 150.9초 → 4코어 83.7초 (속도 향상 3.38배, 효율 0.84)
 - 엔진·형식 간 Top 10 결과 불일치 0건
 
 ![월별 Top 10 순위 변동](results/figures/fig1_rank_changes.png)
